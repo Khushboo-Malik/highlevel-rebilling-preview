@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rebilling Preview (concept)</title>
+<style>
+  :root{--ink:#111827;--mute:#6b7280;--line:#e5e7eb;--bg:#f8fafc;--ok:#047857;--warn:#b45309;--bad:#b91c1c;--acc:#2563eb}
+  *{box-sizing:border-box}
+  body{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+  .shell{max-width:1080px;margin:auto;padding:20px 22px 40px}
+  .tag{display:inline-block;font-size:11px;background:#e8efff;color:var(--acc);padding:2px 8px;border-radius:99px}
+  h1{font-size:20px;margin:8px 0 4px} h2{font-size:15px;margin:20px 0 8px}
+  .note{color:var(--mute);max-width:780px;margin:0 0 14px}
+  .bar{display:flex;flex-wrap:wrap;gap:18px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+  .bar label{display:flex;flex-direction:column;font-size:12px;color:var(--mute)}
+  .bar b{color:var(--ink);font-size:14px}
+  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:14px 0}
+  .kpi{background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px}
+  .kpi span{font-size:12px;color:var(--mute)} .kpi b{display:block;font-size:22px}
+  .wrap{overflow-x:auto;background:#fff;border:1px solid var(--line);border-radius:10px}
+  table{width:100%;border-collapse:collapse}
+  th,td{padding:9px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+  th{font-size:12px;color:var(--mute);background:#f9fafb}
+  td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+  .neg{color:var(--bad);font-weight:600} .pos{color:var(--ok);font-weight:600}
+  .pill{font-size:12px;font-weight:600;padding:2px 8px;border-radius:99px}
+  .paid{background:#d1fae5;color:var(--ok)} .retry{background:#fef3c7;color:var(--warn)} .paused{background:#fee2e2;color:var(--bad)}
+  .why{white-space:normal;color:var(--mute);font-size:12px;min-width:220px}
+  .tl{display:flex;gap:6px;flex-wrap:wrap}
+  .tl span{font-size:11px;padding:2px 7px;border-radius:6px;background:#f1f5f9;color:var(--mute)}
+  .tl span.f{background:#fee2e2;color:var(--bad)} .tl span.s{background:#d1fae5;color:var(--ok)} .tl span.n{border:1px dashed #94a3b8;background:#fff}
+  footer{color:var(--mute);font-size:12px;margin-top:14px}
+</style>
+</head>
+<body>
+<div class="shell">
+  <span class="tag">Unofficial concept by Khushboo Malik · sample agency, made-up prices</span>
+  <h1>Rebilling Preview for agencies</h1>
+  <p class="note">I was going through how agencies resell usage (SMS, email, AI) to their sub-accounts on HighLevel. Before changing a markup, an agency can't easily see what each client will be charged and where they'd lose money, and when a client's card fails it isn't obvious what happens next. So I tried a small preview: move the markups, see every client's invoice and the agency's margin update, and see the retry timeline for failed payments.</p>
+
+  <div class="bar" id="bar"></div>
+  <div class="kpis" id="kpis"></div>
+
+  <h2>Next invoice per sub-account</h2>
+  <div class="wrap"><table id="t"></table></div>
+
+  <h2>Failed payments and what happens next</h2>
+  <div class="wrap"><table id="d"></table></div>
+  <footer>How it works: charge per unit = platform cost × (1 + markup). A client is flagged when it's on a flat plan whose price doesn't cover its usage cost at the current markups. Retries follow a fixed schedule (day 0, 3, 5, 7); each attempt carries the same idempotency key per invoice, so a retried webhook or double click never charges twice, and the sub-account is paused only after the last attempt fails.</footer>
+</div>
+<script>
+const COST = {sms:0.0079, email:0.000675, ai:0.06}; // made-up platform cost per unit ($)
+const LABEL = {sms:'SMS segment', email:'Email', ai:'AI minute'};
+let markup = {sms:100, email:50, ai:40};
+const subs = [
+  {n:'Bright Smile Dental', plan:297, flat:false, use:{sms:5200, email:18000, ai:300}},
+  {n:'Peak Roofing Co', plan:197, flat:false, use:{sms:2100, email:6000, ai:80}},
+  {n:'Lotus Yoga Studio', plan:97,  flat:true,  use:{sms:8600, email:30000, ai:900}},
+  {n:'Metro Auto Repair', plan:197, flat:false, use:{sms:900, email:2500, ai:0}},
+  {n:'GreenLeaf Realty', plan:297, flat:true,  use:{sms:9100, email:41000, ai:900}},
+  {n:'Coastal Pet Clinic', plan:147, flat:false, use:{sms:3300, email:9000, ai:150}},
+];
+const failed = [
+  {n:'Peak Roofing Co', inv:'INV-2026-1187', amt:0, attempts:['f','f'], day:4},
+  {n:'Coastal Pet Clinic', inv:'INV-2026-1192', amt:0, attempts:['f','s'], day:3},
+  {n:'Metro Auto Repair', inv:'INV-2026-1176', amt:0, attempts:['f','f','f','f'], day:8},
+];
+const SCHED=[0,3,5,7];
+const usd = n => (n<0?'-$':'$')+Math.abs(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+
+function bar(){
+  document.getElementById('bar').innerHTML = Object.keys(markup).map(k=>
+    `<label>${LABEL[k]} markup: <b id="l_${k}">${markup[k]}%</b><input type="range" min="0" max="300" step="5" value="${markup[k]}" data-k="${k}"></label>`).join('');
+  document.querySelectorAll('#bar input').forEach(i=>i.oninput=e=>{markup[e.target.dataset.k]=+e.target.value; document.getElementById('l_'+e.target.dataset.k).textContent=e.target.value+'%'; run();});
+}
+function calc(s){
+  let cost=0, usage=0;
+  for (const k in s.use){ cost += s.use[k]*COST[k]; usage += s.use[k]*COST[k]*(1+markup[k]/100); }
+  const charge = s.flat ? s.plan : s.plan + usage;
+  return {cost, usage, charge, margin: charge - cost};
+}
+function run(){
+  let rev=0, cost=0, loss=0;
+  const rows = subs.map(s=>{
+    const c = calc(s); rev+=c.charge; cost+=c.cost; if(c.margin<0) loss++;
+    const why = s.flat
+      ? (c.margin<0 ? `Flat plan at ${usd(s.plan)} doesn't cover ${usd(c.cost)} of usage cost. Move to rebilled usage or raise the plan.` : `Flat plan covers usage with ${usd(c.margin)} to spare.`)
+      : `Plan ${usd(s.plan)} + usage ${usd(c.usage)} (cost ${usd(c.cost)}).`;
+    return `<tr><td><b>${s.n}</b></td><td>${s.flat?'Flat (usage included)':'Plan + rebilled usage'}</td>
+      <td class="num">${s.use.sms.toLocaleString()} / ${s.use.email.toLocaleString()} / ${s.use.ai}</td>
+      <td class="num">${usd(c.charge)}</td><td class="num">${usd(c.cost)}</td>
+      <td class="num ${c.margin<0?'neg':'pos'}">${usd(c.margin)}</td><td class="why">${why}</td></tr>`;
+  }).join('');
+  document.getElementById('t').innerHTML = `<tr><th>Sub-account</th><th>Billing</th><th class="num">SMS / Email / AI min</th><th class="num">Client pays</th><th class="num">Your usage cost</th><th class="num">Margin</th><th>Why</th></tr>`+rows;
+  document.getElementById('kpis').innerHTML = [['Billed to clients',usd(rev)],['Usage cost',usd(cost)],['Agency margin',usd(rev-cost)],['Clients losing money',loss]]
+    .map(([a,b])=>`<div class="kpi"><span>${a}</span><b>${b}</b></div>`).join('');
+
+  document.getElementById('d').innerHTML = `<tr><th>Sub-account</th><th>Invoice</th><th class="num">Amount</th><th>Attempts</th><th>Status</th><th>Next step</th></tr>`+
+    failed.map(f=>{
+      const s = subs.find(x=>x.n===f.n); const amt = calc(s).charge;
+      const paid = f.attempts.includes('s'); const done = f.attempts.length>=SCHED.length;
+      const tl = SCHED.slice(0, paid? f.attempts.length : SCHED.length).map((d,i)=>{const a=f.attempts[i]; return `<span class="${a==='f'?'f':a==='s'?'s':'n'}">day ${d}${a==='f'?' failed':a==='s'?' paid':' scheduled'}</span>`}).join('');
+      const status = paid?'paid':done?'paused':'retry';
+      const next = paid?'Recovered on retry. Same idempotency key, so no double charge.':done?'All retries failed. Sub-account paused; email the client a card-update link.':`Next retry on day ${SCHED[f.attempts.length]}. Card-update email sent after the first failure.`;
+      return `<tr><td>${f.n}</td><td>${f.inv}</td><td class="num">${usd(amt)}</td><td><div class="tl">${tl}</div></td><td><span class="pill ${status}">${status==='retry'?'Retrying':status==='paid'?'Paid':'Paused'}</span></td><td class="why">${next}</td></tr>`;
+    }).join('');
+}
+bar(); run();
+</script>
+</body>
+</html>
